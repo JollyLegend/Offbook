@@ -109,7 +109,10 @@ export interface StageRepConfig {
   5: number;
 }
 
+export type SpeechEngineMode = 'whisper_local' | 'web_speech';
+
 export interface AppSettings {
+  speechEngine: SpeechEngineMode;
   accuracyMode: AccuracyMode;
   stageReps: StageRepConfig;
   soundEnabled: boolean;
@@ -181,6 +184,7 @@ export interface AlignmentResult {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  speechEngine: 'whisper_local',
   accuracyMode: 'actor',
   stageReps: {
     1: 3,

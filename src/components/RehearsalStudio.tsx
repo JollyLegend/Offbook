@@ -39,6 +39,10 @@ import {
   MicPermissionState,
   RecognitionStatus,
 } from '../engine/speechRecognition';
+import {
+  localWhisperRecognition,
+  WhisperModelProgress,
+} from '../engine/whisperRecognition';
 import { defaultSpeechSynthesis } from '../engine/speechSynthesis';
 import {
   AlignmentResult,
@@ -300,8 +304,18 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
   const [paused, setPaused] = useState(false);
   const [hintLevel, setHintLevel] = useState(0);
 
-  // Speech Recognition & Fallback State
-  const speechSupported = useMemo(() => defaultSpeechRecognition.isSupported(), []);
+  // Speech Recognition Engine (Local On-Device Whisper by default, or Browser Web Speech)
+  const useLocalWhisper = settings.speechEngine !== 'web_speech';
+  const activeSpeechProvider = useLocalWhisper
+    ? localWhisperRecognition
+    : defaultSpeechRecognition;
+  const speechSupported = useMemo(
+    () => activeSpeechProvider.isSupported(),
+    [activeSpeechProvider]
+  );
+  const [whisperProgress, setWhisperProgress] = useState<WhisperModelProgress>(() =>
+    localWhisperRecognition.getModelProgress()
+  );
   const [inputMode, setInputMode] = useState<'mic' | 'typed'>(speechSupported ? 'mic' : 'typed');
   const [micPermission, setMicPermission] = useState<MicPermissionState>(
     speechSupported ? 'unknown' : 'unsupported'
@@ -314,6 +328,7 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
   const [typedRecall, setTypedRecall] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
   const [recError, setRecError] = useState<string | null>(null);
+  const [recErrorCode, setRecErrorCode] = useState<string | null>(null);
 
   // Partner TTS State
   const [partnerSpeaking, setPartnerSpeaking] = useState(false);
@@ -399,10 +414,21 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
     }
   }, []);
 
-  // Cleanup everything on unmount
+  // Subscribe to Local Whisper model progress & preload automatically when selected
+  useEffect(() => {
+    const unsub = localWhisperRecognition.subscribeModelProgress((p) => {
+      if (mountedRef.current) setWhisperProgress(p);
+    });
+    if (useLocalWhisper && localWhisperRecognition.isSupported()) {
+      localWhisperRecognition.preload();
+    }
+    return unsub;
+  }, [useLocalWhisper]);
+
+  // Cleanup everything on unmount or engine change
   useEffect(() => {
     mountedRef.current = true;
-    defaultSpeechRecognition.checkPermission().then((state) => {
+    activeSpeechProvider.checkPermission().then((state) => {
       if (mountedRef.current) setMicPermission(state);
     });
 
@@ -411,13 +437,14 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
       cuePlaybackIdRef.current += 1;
       clearTimers();
       defaultSpeechRecognition.abort();
+      localWhisperRecognition.abort();
       defaultSpeechSynthesis.cancel();
     };
-  }, [clearTimers]);
+  }, [clearTimers, activeSpeechProvider]);
 
   const startListening = useCallback(async () => {
     if (paused || sessionDone || partnerSpeaking || inputMode !== 'mic') return;
-    if (!defaultSpeechRecognition.isSupported()) {
+    if (!activeSpeechProvider.isSupported()) {
       setMicPermission('unsupported');
       setInputMode('typed');
       return;
@@ -426,57 +453,71 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
     clearTimers();
     defaultSpeechSynthesis.cancel(); // Never allow reader audio while mic is live
     setRecError(null);
+    setRecErrorCode(null);
     setInterimText('');
     setFinalText('');
     setLastAttempt(null);
     setShowReportPanel(false);
     soundEffects.playMicStart(settings.soundEnabled);
 
-    await defaultSpeechRecognition.start({
-      onStatusChange: (status) => {
-        if (!mountedRef.current) return;
-        setRecStatus(status);
-        if (status === 'listening') {
-          setMicPermission('granted');
-        }
-      },
-      onTranscriptUpdate: (finalChunk, interimChunk) => {
-        if (!mountedRef.current) return;
-        setFinalText(finalChunk);
-        setInterimText(interimChunk);
+    await activeSpeechProvider.start(
+      {
+        onStatusChange: (status) => {
+          if (!mountedRef.current) return;
+          setRecStatus(status);
+          if (status === 'listening') {
+            setMicPermission('granted');
+          }
+        },
+        onTranscriptUpdate: (finalChunk, interimChunk) => {
+          if (!mountedRef.current) return;
+          setFinalText(finalChunk);
+          setInterimText(interimChunk);
 
-        // In hands-free mode, submit naturally after a comfortable pause once speech begins
-        if (settings.handsFreeMode && (finalChunk.trim() || interimChunk.trim())) {
-          if (silenceTimerRef.current !== null) clearTimeout(silenceTimerRef.current);
-          silenceTimerRef.current = window.setTimeout(() => {
-            defaultSpeechRecognition.stop();
-          }, settings.silenceSubmitMs);
-        }
+          // For Web Speech API in hands-free mode, submit naturally after a comfortable pause
+          if (
+            !useLocalWhisper &&
+            settings.handsFreeMode &&
+            (finalChunk.trim() || interimChunk.trim())
+          ) {
+            if (silenceTimerRef.current !== null) clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = window.setTimeout(() => {
+              activeSpeechProvider.stop();
+            }, settings.silenceSubmitMs);
+          }
+        },
+        onFinalResult: (transcript) => {
+          if (!mountedRef.current) return;
+          if (silenceTimerRef.current !== null) {
+            clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = null;
+          }
+          evaluateTranscriptRef.current(transcript, false);
+        },
+        onError: (code, message) => {
+          if (!mountedRef.current) return;
+          if (code === 'not-allowed' || code === 'service-not-allowed') {
+            setMicPermission('denied');
+          }
+          setRecErrorCode(code);
+          setRecError(message);
+        },
+        onAudioLevel: (lvl) => {
+          if (mountedRef.current) setAudioLevel(lvl);
+        },
       },
-      onFinalResult: (transcript) => {
-        if (!mountedRef.current) return;
-        if (silenceTimerRef.current !== null) {
-          clearTimeout(silenceTimerRef.current);
-          silenceTimerRef.current = null;
-        }
-        evaluateTranscriptRef.current(transcript, false);
-      },
-      onError: (code, message) => {
-        if (!mountedRef.current) return;
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setMicPermission('denied');
-        }
-        setRecError(message);
-      },
-      onAudioLevel: (lvl) => {
-        if (mountedRef.current) setAudioLevel(lvl);
-      },
-    });
+      {
+        lang: 'en-US',
+        handsFreeSilenceMs: settings.handsFreeMode ? settings.silenceSubmitMs : 0,
+      }
+    );
   }, [
     paused,
     sessionDone,
     partnerSpeaking,
     inputMode,
+    activeSpeechProvider,
+    useLocalWhisper,
     clearTimers,
     settings.soundEnabled,
     settings.handsFreeMode,
@@ -488,8 +529,8 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
-    defaultSpeechRecognition.stop();
-  }, []);
+    activeSpeechProvider.stop();
+  }, [activeSpeechProvider]);
 
   /**
    * Speaks preceding non-player cue lines verbatim via speechSynthesis,
@@ -501,6 +542,7 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
       const playbackId = ++cuePlaybackIdRef.current;
       clearTimers();
       defaultSpeechRecognition.abort();
+      localWhisperRecognition.abort();
       defaultSpeechSynthesis.cancel();
       setRecStatus(speechSupported ? 'idle' : 'unsupported');
 
@@ -558,6 +600,7 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
       cuePlaybackIdRef.current += 1;
       clearTimers();
       defaultSpeechRecognition.abort();
+      localWhisperRecognition.abort();
       defaultSpeechSynthesis.cancel();
       setPartnerSpeaking(false);
       setSessionDone(true);
@@ -907,6 +950,7 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
       cuePlaybackIdRef.current += 1;
       clearTimers();
       defaultSpeechRecognition.abort();
+      localWhisperRecognition.abort();
       defaultSpeechSynthesis.cancel();
       setPartnerSpeaking(false);
       setPaused(true);
@@ -1158,6 +1202,7 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
               type="button"
               onClick={() => {
                 defaultSpeechRecognition.abort();
+                localWhisperRecognition.abort();
                 defaultSpeechSynthesis.cancel();
                 onExitToCampaign();
               }}
@@ -1553,10 +1598,28 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
 
       {/* Bottom Microphone & Controls Dock */}
       <footer className="space-y-4 border-t border-white/[0.08] pt-5 pb-2">
+        {/* One-time On-Device Whisper Download Bar */}
+        {useLocalWhisper && inputMode === 'mic' && whisperProgress.state === 'loading' && (
+          <div className="rounded-lg border border-emerald-500/25 bg-[#14161B] px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-[#E5E0D5] truncate">{whisperProgress.detail}</span>
+              <span className="font-mono tabular-nums text-emerald-400 shrink-0">
+                {whisperProgress.progress}%
+              </span>
+            </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all duration-200"
+                style={{ width: `${Math.max(4, whisperProgress.progress)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Live Interim Transcript & Mic Status */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               {partnerSpeaking ? (
                 <span className="font-medium text-emerald-400">
                   Rehearsal Partner Speaking · Mic Paused
@@ -1564,18 +1627,29 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
               ) : isListening ? (
                 <span className="inline-flex items-center gap-2 font-medium text-emerald-400">
                   <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>Listening live...</span>
+                  <span>
+                    {useLocalWhisper ? 'Listening locally (Whisper)...' : 'Listening live...'}
+                  </span>
                 </span>
               ) : recStatus === 'processing' ? (
-                <span className="text-[#C8C3B8]">Aligning transcript...</span>
+                <span className="text-emerald-300 font-medium">
+                  {useLocalWhisper
+                    ? 'Transcribing locally on-device...'
+                    : 'Aligning transcript...'}
+                </span>
               ) : inputMode === 'typed' ? (
                 <span className="text-[#C8C3B8]">
                   Typed Recall Fallback · Evaluated with word-level alignment
                 </span>
               ) : (
                 <span className="text-[#9CA3AF]">
-                  Mic {micPermission === 'denied' ? 'Blocked' : micPermission === 'unsupported' ? 'Unavailable' : 'Ready'} ·{' '}
-                  {settings.handsFreeMode ? 'Hands-free on' : 'Tap or Space to speak'}
+                  {useLocalWhisper ? 'Local Whisper' : 'Web Speech'} · Mic{' '}
+                  {micPermission === 'denied'
+                    ? 'Blocked'
+                    : micPermission === 'unsupported'
+                      ? 'Unavailable'
+                      : 'Ready'}{' '}
+                  · {settings.handsFreeMode ? 'Hands-free on' : 'Tap or Space to speak'}
                 </span>
               )}
             </div>
@@ -1585,19 +1659,27 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
               <div className="min-h-[24px] text-sm text-[#E5E0D5] truncate">
                 {liveTranscriptPreview ? (
                   <span>
-                    “{finalText}
-                    {interimText && (
-                      <span className="text-[#9CA3AF]">
-                        {finalText ? ' ' : ''}
-                        {interimText}
-                      </span>
+                    {useLocalWhisper ? (
+                      <span className="text-[#C8C3B8]">{liveTranscriptPreview}</span>
+                    ) : (
+                      <>
+                        “{finalText}
+                        {interimText && (
+                          <span className="text-[#9CA3AF]">
+                            {finalText ? ' ' : ''}
+                            {interimText}
+                          </span>
+                        )}
+                        ”
+                      </>
                     )}
-                    ”
                   </span>
                 ) : (
                   <span className="text-xs text-[#6B7280]">
                     {isListening
-                      ? 'Speak naturally at your own pace. Dramatic pauses are preserved.'
+                      ? useLocalWhisper
+                        ? 'Speak naturally — press Finish Line (or Space) when done, or pause in Hands-Free mode.'
+                        : 'Speak naturally at your own pace. Dramatic pauses are preserved.'
                       : 'Press Start Speaking (or Space) to deliver your line.'}
                   </span>
                 )}
@@ -1625,16 +1707,31 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
         {recError && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
             <span>{recError}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setRecError(null);
-                setInputMode('typed');
-              }}
-              className="font-semibold underline hover:text-white cursor-pointer"
-            >
-              Use Typed Recall
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              {!useLocalWhisper && (recErrorCode === 'network' || recErrorCode === 'unsupported') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecError(null);
+                    setRecErrorCode(null);
+                    onUpdateSettings({ speechEngine: 'whisper_local' });
+                  }}
+                  className="font-semibold text-emerald-300 underline hover:text-emerald-200 cursor-pointer"
+                >
+                  Switch to Local Whisper
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setRecError(null);
+                  setInputMode('typed');
+                }}
+                className="font-semibold underline hover:text-white cursor-pointer"
+              >
+                Use Typed Recall
+              </button>
+            </div>
           </div>
         )}
 
@@ -1696,7 +1793,7 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      defaultSpeechRecognition.abort();
+                      activeSpeechProvider.abort();
                       setInterimText('');
                       setFinalText('');
                       setRecStatus('idle');
@@ -1779,11 +1876,28 @@ export const RehearsalStudio: React.FC<RehearsalStudioProps> = ({
               Hands-Free: {settings.handsFreeMode ? 'On' : 'Off'}
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                defaultSpeechRecognition.abort();
+                localWhisperRecognition.abort();
+                setRecError(null);
+                setRecStatus('idle');
+                onUpdateSettings({
+                  speechEngine: useLocalWhisper ? 'web_speech' : 'whisper_local',
+                });
+              }}
+              className="rounded-lg border border-white/[0.1] px-3 py-2 text-xs font-medium text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#F3EFE6] cursor-pointer"
+              title="Switch between 100% local on-device Whisper and browser Web Speech API"
+            >
+              {useLocalWhisper ? 'Engine: Local Whisper' : 'Engine: Web Speech'}
+            </button>
+
             {speechSupported && (
               <button
                 type="button"
                 onClick={() => {
-                  defaultSpeechRecognition.abort();
+                  activeSpeechProvider.abort();
                   setInputMode((m) => (m === 'mic' ? 'typed' : 'mic'));
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 py-2 text-xs font-medium text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#F3EFE6] cursor-pointer"

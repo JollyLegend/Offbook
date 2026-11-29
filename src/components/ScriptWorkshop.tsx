@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   analyzeScriptWithGemini,
+  checkAiServerAvailable,
   parseUploadedScriptFile,
 } from '../engine/aiAnalysis';
 import { parseScriptLocally } from '../engine/scriptParser';
@@ -68,14 +69,20 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [testingVoiceFor, setTestingVoiceFor] = useState<string | null>(null);
+  const [aiServerAvailable, setAiServerAvailable] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    let active = true;
+    checkAiServerAvailable().then((ok) => {
+      if (active) setAiServerAvailable(ok);
+    });
     const unsub = defaultSpeechSynthesis.onVoicesChanged((list) => {
       setVoices(list);
     });
     return () => {
+      active = false;
       unsub();
       defaultSpeechSynthesis.cancel();
     };
@@ -502,35 +509,43 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
           {/* Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] pt-6">
             <p className="text-xs text-[#9CA3AF] max-w-md">
-              Gemini extracts beats, objectives, cues, and memory anchors while leaving your script wording untouched. Local parsing works offline anytime.
+              {aiServerAvailable
+                ? 'Gemini extracts beats, objectives, cues, and memory anchors while leaving your script wording untouched. Local parsing works 100% offline in your browser.'
+                : 'Running in 100% local mode — TXT, PDF, and DOCX files are parsed directly in your browser and structured into beats, cues, and memory anchors without sending data to a server.'}
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 disabled={analyzing || !rawText.trim()}
                 onClick={handleLocalParse}
-                className="rounded-lg border border-white/[0.12] bg-[#14161B] px-4 py-2.5 text-sm font-medium text-[#F3EFE6] hover:bg-[#1E222B] transition-colors cursor-pointer disabled:opacity-40"
+                className={
+                  aiServerAvailable
+                    ? 'rounded-lg border border-white/[0.12] bg-[#14161B] px-4 py-2.5 text-sm font-medium text-[#F3EFE6] hover:bg-[#1E222B] transition-colors cursor-pointer disabled:opacity-40'
+                    : 'rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-[#08120E] hover:bg-emerald-400 transition-colors cursor-pointer disabled:opacity-40'
+                }
               >
-                Parse Locally
+                Analyse Locally
               </button>
-              <button
-                type="button"
-                disabled={analyzing || !rawText.trim()}
-                onClick={handleRunAiAnalysis}
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-[#08120E] hover:bg-emerald-400 transition-colors cursor-pointer disabled:opacity-40"
-              >
-                {analyzing ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    <span>Analysing Script...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    <span>Analyse with Gemini</span>
-                  </>
-                )}
-              </button>
+              {aiServerAvailable && (
+                <button
+                  type="button"
+                  disabled={analyzing || !rawText.trim()}
+                  onClick={handleRunAiAnalysis}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-[#08120E] hover:bg-emerald-400 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  {analyzing ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      <span>Analysing Script...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" aria-hidden="true" />
+                      <span>Analyse with Gemini</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>

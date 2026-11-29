@@ -19,10 +19,29 @@ async function safeParseJson(response: Response): Promise<Record<string, unknown
   }
 }
 
+/**
+ * Checks whether the optional Express Gemini backend is reachable.
+ * Returns false cleanly on static hosting like GitHub Pages.
+ */
+export async function checkAiServerAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/health', { method: 'GET' });
+    if (!res.ok) return false;
+    const data = await safeParseJson(res);
+    return Boolean(data?.ok && data?.aiAvailable);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 100% Client-Side Script File Importer supporting TXT, Fountain, Markdown, PDF, and DOCX
+ * completely in the browser with zero backend required (works on GitHub Pages & offline).
+ */
 export async function parseUploadedScriptFile(file: File): Promise<string> {
   const lowerName = file.name.toLowerCase();
 
-  // Handle plain text formats directly in the browser (works offline & on GitHub Pages)
+  // Plain text files
   if (
     lowerName.endsWith('.txt') ||
     lowerName.endsWith('.fountain') ||
@@ -36,37 +55,45 @@ export async function parseUploadedScriptFile(file: File): Promise<string> {
     return text;
   }
 
-  const arrayBuffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  // DOCX files parsed 100% locally in browser via mammoth
+  if (lowerName.endsWith('.docx')) {
+    const arrayBuffer = await file.arrayBuffer();
+    const mammothMod = (await import('mammoth/mammoth.browser.js')) as unknown as {
+      default?: { extractRawText: (input: { arrayBuffer: ArrayBuffer }) => Promise<{ value: string }> };
+      extractRawText?: (input: { arrayBuffer: ArrayBuffer }) => Promise<{ value: string }>;
+    };
+    const extractor = mammothMod.extractRawText ?? mammothMod.default?.extractRawText;
+    if (!extractor) {
+      throw new Error('Could not load local DOCX parser in this browser.');
+    }
+    const result = await extractor({ arrayBuffer });
+    const text = (result.value || '').replace(/\r\n/g, '\n').trim();
+    if (!text) {
+      throw new Error('No readable text found inside this DOCX file.');
+    }
+    return text;
   }
-  const base64Data = btoa(binary);
 
-  const response = await fetch('/api/parse-file', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileName: file.name,
-      mimeType: file.type,
-      base64Data,
-    }),
-  });
+  // PDF files parsed 100% locally in browser via unpdf
+  if (lowerName.endsWith('.pdf')) {
+    const arrayBuffer = await file.arrayBuffer();
+    const { extractText } = await import('unpdf');
+    const result = await extractText(new Uint8Array(arrayBuffer), { mergePages: true });
+    const raw = Array.isArray(result.text)
+      ? result.text.join('\n')
+      : String(result.text ?? '');
+    const text = raw.replace(/\r\n/g, '\n').trim();
+    if (!text) {
+      throw new Error(
+        'No selectable text found in this PDF. Scanned image PDFs should be pasted as text.'
+      );
+    }
+    return text;
+  }
 
-  const data = await safeParseJson(response);
-  if (!data) {
-    throw new Error(
-      'PDF and DOCX extraction requires the OFFBOOK server. On static hosting like GitHub Pages, please import a .txt file or paste your script directly.'
-    );
-  }
-  if (!response.ok) {
-    throw new Error(
-      typeof data.error === 'string' ? data.error : 'Failed to read script file.'
-    );
-  }
-  return String(data.text ?? '');
+  throw new Error(
+    'Unsupported file format. Please import a .txt, .pdf, .docx, or .fountain script.'
+  );
 }
 
 export async function analyzeScriptWithGemini(params: {
@@ -84,7 +111,7 @@ export async function analyzeScriptWithGemini(params: {
   const data = await safeParseJson(response);
   if (!data) {
     throw new Error(
-      'Server-side Gemini analysis is unavailable on static hosting (such as GitHub Pages). Click "Parse Locally" to structure and rehearse your script right in the browser.'
+      'Server-side Gemini analysis is unavailable on static hosting. Click "Analyse Locally" to parse beats, cues, and memory anchors directly in your browser.'
     );
   }
   if (!response.ok) {

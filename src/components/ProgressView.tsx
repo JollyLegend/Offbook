@@ -15,6 +15,7 @@ import {
   LearningStage,
   ProjectProgress,
   ScriptProject,
+  SpeechEngineMode,
   UserProfile,
 } from '../types/offbook';
 
@@ -134,6 +135,46 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
           </div>
 
           <div className="divide-y divide-white/[0.07] rounded-xl border border-white/[0.08] bg-[#14161B]">
+            {/* Speech Recognition Engine */}
+            <div className="p-5 space-y-3">
+              <div>
+                <div className="text-sm font-semibold text-[#F3EFE6]">Speech Recognition Engine</div>
+                <p className="text-xs text-[#9CA3AF] mt-0.5">
+                  Local Whisper runs 100% on-device in your browser with zero cloud speech errors (ideal for Brave, Firefox, Safari, and GitHub Pages).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {(
+                  [
+                    {
+                      id: 'whisper_local',
+                      title: 'Local Whisper (On-Device)',
+                      desc: '100% private & offline after a one-time ~40 MB browser cache download.',
+                    },
+                    {
+                      id: 'web_speech',
+                      title: 'Browser Web Speech API',
+                      desc: 'Instant streaming in Chrome/Edge, requires browser cloud speech access.',
+                    },
+                  ] as { id: SpeechEngineMode; title: string; desc: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ speechEngine: opt.id })}
+                    className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                      (profile.settings.speechEngine ?? 'whisper_local') === opt.id
+                        ? 'border-emerald-500/60 bg-emerald-500/10'
+                        : 'border-white/[0.08] bg-[#0C0D10] hover:border-white/[0.18]'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-[#F3EFE6]">{opt.title}</div>
+                    <p className="mt-1 text-[11px] text-[#9CA3AF] leading-snug">{opt.desc}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Accuracy Mode */}
             <div className="p-5 space-y-3">
               <div>

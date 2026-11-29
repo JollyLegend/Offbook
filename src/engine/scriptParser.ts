@@ -148,7 +148,7 @@ export function parseScriptLocally(rawText: string, mode: ScriptMode): ParsedScr
       (name) => ({ name, rate: 1, pitch: 1 })
     );
 
-    return { characters, lines };
+    return enrichLocalDramaturgy({ characters, lines });
   }
 
   // Dialogue parsing: supports "CHARACTER: line", screenplay ALL-CAPS block format, and stage directions
@@ -268,5 +268,46 @@ export function parseScriptLocally(rawText: string, mode: ScriptMode): ParsedScr
     pitch: 1,
   }));
 
-  return { characters, lines };
+  return enrichLocalDramaturgy({ characters, lines });
+}
+
+const STOP_WORDS = new Set([
+  'the', 'and', 'that', 'this', 'with', 'from', 'have', 'your', 'about',
+  'just', 'what', 'when', 'where', 'there', 'their', 'they', 'them', 'then',
+  'than', 'into', 'only', 'some', 'would', 'could', 'should', 'been', 'were',
+  'will', 'here', 'dont', 'cant', 'wont', 'didnt', 'doesnt', 'isnt', 'youre',
+]);
+
+function extractKeyWord(text: string): string | null {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+  return words[words.length - 1] ?? words[0] ?? null;
+}
+
+function enrichLocalDramaturgy(draft: ParsedScriptDraft): ParsedScriptDraft {
+  const dialogueIndices = draft.lines
+    .map((l, idx) => (l.type === 'dialogue' ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  for (let i = 0; i < dialogueIndices.length; i++) {
+    const line = draft.lines[dialogueIndices[i]];
+    const prev = i > 0 ? draft.lines[dialogueIndices[i - 1]] : null;
+
+    if (/[?!]$/.test(line.text.trim()) || line.text.trim().length <= 45) {
+      line.isImportantCue = true;
+    }
+
+    if (prev && !line.memoryCue) {
+      const cueHook = extractKeyWord(prev.text);
+      const opening = line.text.split(/\s+/).slice(0, 3).join(' ');
+      if (cueHook && opening) {
+        line.memoryCue = `Cue "${cueHook}" → "${opening}…"`;
+      }
+    }
+  }
+
+  return draft;
 }

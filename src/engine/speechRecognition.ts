@@ -26,7 +26,10 @@ export interface ISpeechRecognitionProvider {
   isSupported(): boolean;
   checkPermission(): Promise<MicPermissionState>;
   requestPermission(): Promise<MicPermissionState>;
-  start(callbacks: RecognitionCallbacks, options?: { lang?: string }): Promise<void>;
+  start(
+    callbacks: RecognitionCallbacks,
+    options?: { lang?: string; handsFreeSilenceMs?: number }
+  ): Promise<void>;
   stop(): void;
   abort(): void;
 }
