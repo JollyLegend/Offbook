@@ -5,9 +5,11 @@ import {
   ArrowUp,
   ArrowDown,
   Check,
+  Cpu,
   FileUp,
   Loader2,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
   Volume2,
@@ -17,7 +19,15 @@ import {
   checkAiServerAvailable,
   parseUploadedScriptFile,
 } from '../engine/aiAnalysis';
-import { parseScriptLocally } from '../engine/scriptParser';
+import {
+  analyzeScriptWithLocalAI,
+  LocalAiProgress,
+} from '../engine/localAiAnalyzer';
+import {
+  parseScriptLocally,
+  splitScriptLinesIntoShortThoughts,
+  ThoughtChunkSize,
+} from '../engine/scriptParser';
 import {
   defaultSpeechSynthesis,
   VoiceOption,
@@ -45,6 +55,7 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
   // Source fields
   const [title, setTitle] = useState(existingProject?.title ?? '');
   const [mode, setMode] = useState<ScriptMode>(existingProject?.mode ?? 'dialogue');
+  const [chunkSize, setChunkSize] = useState<ThoughtChunkSize>('short');
   const [rawText, setRawText] = useState(existingProject?.rawText ?? '');
   const [sceneContext, setSceneContext] = useState(existingProject?.sceneContext ?? '');
   const [characterBackground, setCharacterBackground] = useState(
@@ -65,6 +76,7 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
   // Loading & errors
   const [importingFile, setImportingFile] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [localAiProgress, setLocalAiProgress] = useState<LocalAiProgress | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
@@ -154,7 +166,11 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
       if (result.lines.length === 0) {
         throw new Error('No dialogue lines were extracted. Switching to local parser or try editing.');
       }
-      applyParsedDraft(result.characters, result.lines, result.suggestedTitle, true);
+      const chunkedLines =
+        chunkSize === 'short'
+          ? splitScriptLinesIntoShortThoughts(result.lines, 'short')
+          : result.lines;
+      applyParsedDraft(result.characters, chunkedLines, result.suggestedTitle, true);
       setStatusNotice(
         'Gemini analysed beats, objectives, and cue lines while preserving your original script. Review and edit anything below.'
       );
@@ -162,10 +178,49 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
       setStatusError(
         err instanceof Error
           ? err.message
-          : 'Gemini analysis failed. You can continue immediately with local script parsing.'
+          : 'Gemini analysis failed. You can continue immediately with On-Device AI or Instant Local Parse.'
       );
     } finally {
       setAnalyzing(false);
+    }
+  };
+
+  const handleRunLocalAiAnalysis = async () => {
+    if (!rawText.trim()) {
+      setStatusError('Paste your script or import a TXT, PDF, or DOCX file first.');
+      return;
+    }
+    setStatusError(null);
+    setStatusNotice(null);
+    setAnalyzing(true);
+    setLocalAiProgress({
+      stage: 'downloading',
+      progress: 5,
+      detail: 'Initialising on-device browser AI...',
+    });
+
+    try {
+      const result = await analyzeScriptWithLocalAI({
+        rawText,
+        mode,
+        chunkSize,
+        sceneContext,
+        characterBackground,
+        onProgress: (p) => setLocalAiProgress(p),
+      });
+      applyParsedDraft(result.characters, result.lines, result.suggestedTitle, true);
+      setStatusNotice(
+        `Analysed 100% locally via ${result.engineLabel} into bite-sized verbatim thoughts with beats, objectives, and memory cues.`
+      );
+    } catch (err) {
+      setStatusError(
+        err instanceof Error
+          ? `${err.message} You can still use Instant Local Parse below.`
+          : 'On-device AI could not run on this device. Use Instant Local Parse instead.'
+      );
+    } finally {
+      setAnalyzing(false);
+      setLocalAiProgress(null);
     }
   };
 
@@ -175,10 +230,22 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
       return;
     }
     setStatusError(null);
-    const draft = parseScriptLocally(rawText, mode);
+    const draft = parseScriptLocally(rawText, mode, chunkSize);
     applyParsedDraft(draft.characters, draft.lines, undefined, false);
     setStatusNotice(
-      'Script parsed locally into playable lines and thoughts. You can adjust characters, beats, or text below.'
+      `Script parsed locally into ${draft.lines.filter((l) => l.type === 'dialogue').length} verbatim thoughts. You can adjust characters, beats, or text below.`
+    );
+  };
+
+  const handleSplitExistingToShortThoughts = () => {
+    const beforeCount = lines.filter((l) => l.type === 'dialogue').length;
+    const expanded = splitScriptLinesIntoShortThoughts(lines, 'short');
+    const afterCount = expanded.filter((l) => l.type === 'dialogue').length;
+    setLines(expanded);
+    setStatusNotice(
+      afterCount > beforeCount
+        ? `Split into ${afterCount} shorter, bite-sized thoughts (was ${beforeCount}) without changing a single word.`
+        : 'All lines are already short, bite-sized thoughts.'
     );
   };
 
@@ -431,6 +498,48 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
             </div>
           </div>
 
+          {/* Thought Chunk Size selector */}
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-[#C8C3B8]">
+              Learning Chunk Size
+            </span>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    id: 'short',
+                    title: 'Short Thoughts (Recommended)',
+                    desc: '5–12 word bite-sized clauses for the easiest memorisation, then chained together.',
+                  },
+                  {
+                    id: 'medium',
+                    title: 'Standard Sentences',
+                    desc: '10–22 words per learning step, split at sentence boundaries.',
+                  },
+                  {
+                    id: 'full',
+                    title: 'Full Speeches',
+                    desc: 'Keep each speaker turn intact without subdividing thoughts.',
+                  },
+                ] as { id: ThoughtChunkSize; title: string; desc: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setChunkSize(opt.id)}
+                  className={`rounded-lg border p-3.5 text-left transition-colors cursor-pointer ${
+                    chunkSize === opt.id
+                      ? 'border-emerald-500/60 bg-emerald-500/10'
+                      : 'border-white/[0.08] bg-[#14161B] hover:border-white/[0.16]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-[#F3EFE6]">{opt.title}</div>
+                  <p className="mt-1 text-[11px] text-[#9CA3AF] leading-relaxed">{opt.desc}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Script File Upload + Paste Box */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -506,25 +615,59 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
             </div>
           </div>
 
+          {/* On-Device AI Progress Bar */}
+          {localAiProgress && (
+            <div className="rounded-xl border border-emerald-500/30 bg-[#14161B] p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[#E5E0D5] truncate">{localAiProgress.detail}</span>
+                <span className="font-mono tabular-nums text-emerald-400 shrink-0">
+                  {localAiProgress.progress}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-200"
+                  style={{ width: `${Math.max(5, localAiProgress.progress)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] pt-6">
             <p className="text-xs text-[#9CA3AF] max-w-md">
-              {aiServerAvailable
-                ? 'Gemini extracts beats, objectives, cues, and memory anchors while leaving your script wording untouched. Local parsing works 100% offline in your browser.'
-                : 'Running in 100% local mode — TXT, PDF, and DOCX files are parsed directly in your browser and structured into beats, cues, and memory anchors without sending data to a server.'}
+              On-Device AI runs 100% locally in your browser (works on GitHub Pages with no server or API key, cached after first download). Instant Local Parse works immediately with zero download.
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 disabled={analyzing || !rawText.trim()}
                 onClick={handleLocalParse}
+                className="rounded-lg border border-white/[0.12] bg-[#14161B] px-4 py-2.5 text-sm font-medium text-[#F3EFE6] hover:bg-[#1E222B] transition-colors cursor-pointer disabled:opacity-40"
+              >
+                Instant Local Parse
+              </button>
+              <button
+                type="button"
+                disabled={analyzing || !rawText.trim()}
+                onClick={handleRunLocalAiAnalysis}
                 className={
                   aiServerAvailable
-                    ? 'rounded-lg border border-white/[0.12] bg-[#14161B] px-4 py-2.5 text-sm font-medium text-[#F3EFE6] hover:bg-[#1E222B] transition-colors cursor-pointer disabled:opacity-40'
-                    : 'rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-[#08120E] hover:bg-emerald-400 transition-colors cursor-pointer disabled:opacity-40'
+                    ? 'inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors cursor-pointer disabled:opacity-40'
+                    : 'inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-[#08120E] hover:bg-emerald-400 transition-colors cursor-pointer disabled:opacity-40'
                 }
               >
-                Analyse Locally
+                {analyzing && localAiProgress ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>Running On-Device AI...</span>
+                  </>
+                ) : (
+                  <>
+                    <Cpu className="h-4 w-4" aria-hidden="true" />
+                    <span>Analyse with On-Device AI</span>
+                  </>
+                )}
               </button>
               {aiServerAvailable && (
                 <button
@@ -533,7 +676,7 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
                   onClick={handleRunAiAnalysis}
                   className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-[#08120E] hover:bg-emerald-400 transition-colors cursor-pointer disabled:opacity-40"
                 >
-                  {analyzing ? (
+                  {analyzing && !localAiProgress ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Analysing Script...</span>
@@ -664,7 +807,7 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
 
           {/* Line & Beat Editor */}
           <section className="space-y-4">
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-xl font-semibold text-[#F3EFE6]">
                   Parsed Script &amp; Dramatic Beats
@@ -673,14 +816,24 @@ export const ScriptWorkshop: React.FC<ScriptWorkshopProps> = ({
                   Verify verbatim dialogue and adjust beat titles, objectives, or memory associations before beginning.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={addNewLine}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#14161B] px-3 py-1.5 text-xs font-medium text-[#E5E0D5] hover:bg-[#1E222B] cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add Line</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSplitExistingToShortThoughts}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Split into Short Thoughts</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={addNewLine}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#14161B] px-3 py-1.5 text-xs font-medium text-[#E5E0D5] hover:bg-[#1E222B] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Add Line</span>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3">

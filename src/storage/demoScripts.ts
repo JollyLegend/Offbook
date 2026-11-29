@@ -1,4 +1,5 @@
 import { ScriptProject } from '../types/offbook';
+import { splitScriptLinesIntoShortThoughts } from '../engine/scriptParser';
 
 function futureIsoDate(daysFromNow: number): string {
   const d = new Date(Date.now() + daysFromNow * 24 * 60 * 60 * 1000);
@@ -460,5 +461,17 @@ VERA: Good. Now give me his real name and we can all get some sleep.`,
     ],
   };
 
-  return [ferryDialogue, clockmakerMonologue, room408Dialogue];
+  return [ferryDialogue, clockmakerMonologue, room408Dialogue].map((project) => {
+    const playerSet = new Set(project.playerCharacters.map((c) => c.toUpperCase()));
+    const chunked = project.lines.flatMap((line) => {
+      if (line.type === 'dialogue' && playerSet.has(line.character.toUpperCase())) {
+        return splitScriptLinesIntoShortThoughts([line], 'short');
+      }
+      return [line];
+    });
+    return {
+      ...project,
+      lines: chunked.map((l, idx) => ({ ...l, index: idx })),
+    };
+  });
 }
