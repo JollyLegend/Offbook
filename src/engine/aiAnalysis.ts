@@ -7,7 +7,35 @@ export interface AIAnalysisResponse {
   lines: ScriptLine[];
 }
 
+async function safeParseJson(response: Response): Promise<Record<string, unknown> | null> {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
+  try {
+    return (await response.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export async function parseUploadedScriptFile(file: File): Promise<string> {
+  const lowerName = file.name.toLowerCase();
+
+  // Handle plain text formats directly in the browser (works offline & on GitHub Pages)
+  if (
+    lowerName.endsWith('.txt') ||
+    lowerName.endsWith('.fountain') ||
+    lowerName.endsWith('.md') ||
+    file.type === 'text/plain'
+  ) {
+    const text = (await file.text()).replace(/\r\n/g, '\n').trim();
+    if (!text) {
+      throw new Error('The selected text file is empty.');
+    }
+    return text;
+  }
+
   const arrayBuffer = await file.arrayBuffer();
   const bytes = new Uint8Array(arrayBuffer);
   let binary = '';
@@ -27,11 +55,18 @@ export async function parseUploadedScriptFile(file: File): Promise<string> {
     }),
   });
 
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.error || 'Failed to read script file.');
+  const data = await safeParseJson(response);
+  if (!data) {
+    throw new Error(
+      'PDF and DOCX extraction requires the OFFBOOK server. On static hosting like GitHub Pages, please import a .txt file or paste your script directly.'
+    );
   }
-  return data.text;
+  if (!response.ok) {
+    throw new Error(
+      typeof data.error === 'string' ? data.error : 'Failed to read script file.'
+    );
+  }
+  return String(data.text ?? '');
 }
 
 export async function analyzeScriptWithGemini(params: {
@@ -46,9 +81,18 @@ export async function analyzeScriptWithGemini(params: {
     body: JSON.stringify(params),
   });
 
-  const data = await response.json();
+  const data = await safeParseJson(response);
+  if (!data) {
+    throw new Error(
+      'Server-side Gemini analysis is unavailable on static hosting (such as GitHub Pages). Click "Parse Locally" to structure and rehearse your script right in the browser.'
+    );
+  }
   if (!response.ok) {
-    throw new Error(data.error || 'Gemini script analysis is unavailable.');
+    throw new Error(
+      typeof data.error === 'string'
+        ? data.error
+        : 'Gemini script analysis is unavailable.'
+    );
   }
 
   const rawLines = Array.isArray(data.lines) ? data.lines : [];

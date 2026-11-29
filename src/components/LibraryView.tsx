@@ -32,7 +32,9 @@ interface LibraryViewProps {
   onNewScript: () => void;
 }
 
-const STAGE_IMAGE_URL = '/src/assets/images/rehearsal_stage_backdrop_1795976493121.jpg';
+import stageBackdropUrl from '../assets/images/rehearsal_stage_backdrop_1795976493121.jpg';
+
+const STAGE_IMAGE_URL = stageBackdropUrl;
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   projects,
