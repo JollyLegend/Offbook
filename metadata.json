@@ -1,0 +1,6 @@
+{
+  "name": "OFFBOOK",
+  "description": "A gamified acting rehearsal partner and adaptive line-learning studio for actors.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
